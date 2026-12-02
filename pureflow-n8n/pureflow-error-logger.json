@@ -1,0 +1,111 @@
+{
+  "name": "PureFlow - Instagram error logger",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "e7af1905-118d-4185-9752-f17479240dd5",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "fa9523fc-3fd6-457c-8586-4595be6617f2",
+              "name": "projectId",
+              "value": "YOUR_FIREBASE_PROJECT_ID",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e63efed6-fccf-4595-b9c4-47930cd3010c",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node inside the Error Workflow. Records any failure in instagramLogs.\nconst e = $input.first().json;\nconst s = (v) => ({ stringValue: String(v ?? '') });\nreturn [{ json: { body: { fields: {\n  productId: s(''), productName: s(e.execution?.lastNodeExecuted || 'unknown step'), status: s('error'), instagramPostId: s(''),\n  error: s(String(e.execution?.error?.message || 'Unknown error').slice(0, 500)), caption: s(''), imageUrl: s(''),\n  timestamp: { timestampValue: new Date().toISOString() },\n} } } }];\n"
+      },
+      "id": "bc015948-8057-4a55-91cf-84efc413db0b",
+      "name": "Prepare error log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://firestore.googleapis.com/v1/projects/{{ $(\"Config\").first().json.projectId }}/databases/(default)/documents/instagramLogs",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "id": "b5989065-5079-47f5-8283-c28362995c4b",
+      "name": "Write error log",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Prepare error log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare error log": {
+      "main": [
+        [
+          {
+            "node": "Write error log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

@@ -1,0 +1,80 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function myUser() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function isApprovedDealer() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && myUser().role == 'dealer' && myUser().dealerStatus == 'approved';
+    }
+    function unchanged(field) {
+      return request.resource.data.get(field, null) == resource.data.get(field, null);
+    }
+
+    // ---------- admins: nobody can write from a client; create these by hand in the console ----------
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      // Sign-up: only customer or dealer; a dealer always starts as 'pending'.
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.role in ['customer', 'dealer']
+        && ((request.resource.data.role == 'customer' && request.resource.data.dealerStatus == null)
+            || (request.resource.data.role == 'dealer' && request.resource.data.dealerStatus == 'pending'));
+      // Owners may edit their profile but never role or dealerStatus.
+      allow update: if signedIn() && request.auth.uid == uid && unchanged('role') && unchanged('dealerStatus');
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------- catalogue ----------
+    match /categories/{id} { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /products/{id}   { allow read: if signedIn(); allow write: if isAdmin(); }
+    // Wholesale prices live in their own collection so customers can never read them.
+    match /wholesalePrices/{id} { allow read: if isAdmin() || isApprovedDealer(); allow write: if isAdmin(); }
+    match /settings/{id}   { allow read: if signedIn(); allow write: if isAdmin(); }
+
+    // ---------- carts (private to the owner) ----------
+    match /carts/{uid} { allow read, write: if signedIn() && request.auth.uid == uid; }
+
+    // ---------- orders ----------
+    match /orders/{id} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'placed'
+        && request.resource.data.userRole == myUser().role
+        && request.resource.data.items.size() > 0
+        && request.resource.data.total is number && request.resource.data.total > 0
+        // Only approved dealers may place dealer orders.
+        && (request.resource.data.userRole == 'customer' || isApprovedDealer());
+      allow update: if isAdmin();   // customers cannot change status or totals
+      allow delete: if false;
+    }
+
+    // ---------- dealer applications ----------
+    match /dealerApplications/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if signedIn() && request.auth.uid == uid && request.resource.data.status == 'pending';
+      allow update: if isAdmin();
+    }
+
+    // ---------- service requests ----------
+    match /serviceRequests/{id} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid && request.resource.data.status == 'requested';
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------- Instagram logs (written by n8n with a service account, which bypasses rules) ----------
+    match /instagramLogs/{id} { allow read: if isAdmin(); allow write: if false; }
+  }
+}

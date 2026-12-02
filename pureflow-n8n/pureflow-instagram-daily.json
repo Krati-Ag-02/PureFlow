@@ -1,0 +1,752 @@
+{
+  "name": "PureFlow - Daily Instagram post",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 10
+            }
+          ]
+        }
+      },
+      "id": "17645593-bfb5-4f9b-bdb8-e3987a92d927",
+      "name": "Every day at 10:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ecc1750f-69c2-4e77-8d4c-f5f64fd62912",
+              "name": "projectId",
+              "value": "YOUR_FIREBASE_PROJECT_ID",
+              "type": "string"
+            },
+            {
+              "id": "ba150edc-47b6-462b-bd87-20ee65ab17fd",
+              "name": "siteUrl",
+              "value": "https://YOUR-ADMIN-SITE.vercel.app",
+              "type": "string"
+            },
+            {
+              "id": "ed44d6a7-3ec4-4130-8b9f-2aa331b81f27",
+              "name": "geminiKey",
+              "value": "YOUR_GEMINI_API_KEY",
+              "type": "string"
+            },
+            {
+              "id": "c535b404-ed9d-498f-b65c-8db401742453",
+              "name": "geminiModel",
+              "value": "gemini-2.0-flash",
+              "type": "string"
+            },
+            {
+              "id": "0b01bd76-c30d-47ff-9443-61302509d458",
+              "name": "cloudName",
+              "value": "YOUR_CLOUDINARY_CLOUD_NAME",
+              "type": "string"
+            },
+            {
+              "id": "dbf9a2d9-7a26-4e61-86cf-b002d3d8ddd1",
+              "name": "uploadPreset",
+              "value": "YOUR_UNSIGNED_UPLOAD_PRESET",
+              "type": "string"
+            },
+            {
+              "id": "6aeeac07-0be2-45c7-855d-73eb2ec0ecab",
+              "name": "igUserId",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "83d55df5-2993-4f68-9e09-7151e7758057",
+              "name": "igToken",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8e02978f-3088-4ab7-b809-8dc2f60679a2",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ],
+      "notes": "Fill these values in the n8n editor. Leave igUserId and igToken EMPTY until the Instagram account is ready: the workflow then logs 'skipped_not_configured' instead of posting.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://firestore.googleapis.com/v1/projects/{{ $(\"Config\").first().json.projectId }}/databases/(default)/documents/products?pageSize=300",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "options": {}
+      },
+      "id": "d99b776d-f952-44f4-b6d5-d1f148afe9fe",
+      "name": "Get products",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node. Firestore's REST API returns typed values ({stringValue: ..}); this converts them to plain JSON.\nconst dec = (v) => {\n  if (v == null) return null;\n  if ('stringValue' in v) return v.stringValue;\n  if ('integerValue' in v) return Number(v.integerValue);\n  if ('doubleValue' in v) return v.doubleValue;\n  if ('booleanValue' in v) return v.booleanValue;\n  if ('timestampValue' in v) return v.timestampValue;\n  if ('nullValue' in v) return null;\n  if ('arrayValue' in v) return (v.arrayValue.values || []).map(dec);\n  if ('mapValue' in v) return Object.fromEntries(Object.entries(v.mapValue.fields || {}).map(([k, x]) => [k, dec(x)]));\n  return null;\n};\nconst docs = $input.first().json.documents || [];\nif (!docs.length) throw new Error('No products found. Load the sample catalogue from the admin Settings page first.');\nreturn docs.map((d) => ({ json: { id: d.name.split('/').pop(), ...Object.fromEntries(Object.entries(d.fields || {}).map(([k, v]) => [k, dec(v)])) } }));\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "4bbcf7d3-d73e-43bf-bbd2-c18161fd61d5",
+      "name": "Flatten products",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node (\"Run once for all items\"). Picks the active product that was posted LEAST recently\n// (never-posted products first). This is how the same product is never posted twice in a row.\nconst items = $input.all().map((i) => i.json);\nconst toMs = (v) => {\n  if (!v) return 0;\n  if (v._seconds) return v._seconds * 1000;\n  const t = Date.parse(v);\n  return isNaN(t) ? 0 : t;\n};\nconst idOf = (p) => p.id || p._id || p.name;\nconst active = items.filter((p) => p.isActive !== false && p.name && (p.imageKey || p.imageUrl));\nif (!active.length) throw new Error('No active products with an image in the catalogue.');\nactive.sort((a, b) => toMs(a.instagramPostedAt) - toMs(b.instagramPostedAt) || String(idOf(a)).localeCompare(String(idOf(b))));\nconst p = active[0];\nconst cfg = $('Config').first().json;\nconst site = String(cfg.siteUrl || '').replace(/\\/$/, '');\nconst price = Number(p.retailPrice || 0).toLocaleString('en-IN');\nreturn [{ json: {\n  productId: idOf(p), productName: p.name, category: p.category || 'water purifier', capacity: p.capacity || '',\n  tech: p.tech || '', price, description: p.description || '',\n  fallbackImageUrl: p.imageUrl || (site && p.imageKey ? `${site}/products/${p.imageKey}.png` : ''),\n  imagePrompt: `Professional studio product photo of a modern ${p.category || ''} home water purifier (${p.tech || 'RO UV'}), navy blue and teal colour scheme, clean light background, soft shadow, premium advertising style, square composition, no text, no logos`,\n} }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "bdd15b8f-c429-4409-9330-940a1924cfcf",
+      "name": "Pick product",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://generativelanguage.googleapis.com/v1beta/models/\" + ($(\"Config\").first().json.geminiModel || \"gemini-2.0-flash\") + \":generateContent\" }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $(\"Config\").first().json.geminiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [{ text: \"You write Instagram posts for PureFlow, an Indian water purifier brand. Product: \" + $json.productName + \" (\" + $json.category + \", \" + $json.capacity + \", \" + $json.tech + \"). Price: Rs \" + $json.price + \". Write a warm, engaging caption under 450 characters with one or two emojis and a call to action to shop in the PureFlow app. Do NOT invent discounts, certifications, awards or health claims. Return ONLY JSON: {\\\"caption\\\": string, \\\"hashtags\\\": string[] with 10 to 12 relevant hashtags without the # symbol}.\" }] }], generationConfig: { responseMimeType: 'application/json' } }) }}",
+        "options": {}
+      },
+      "id": "1f52a3d3-d347-48f9-9745-7c4b330d4c57",
+      "name": "Write caption (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node. Turns Gemini's JSON answer into the final Instagram caption.\nconst base = $('Pick product').first().json;\nconst res = $input.first().json;\nlet text = res?.candidates?.[0]?.content?.parts?.[0]?.text || '';\ntext = text.replace(/```json|```/g, '').trim();\nlet parsed;\ntry { parsed = JSON.parse(text); } catch (e) { throw new Error('Gemini did not return valid JSON: ' + text.slice(0, 120)); }\nif (!parsed.caption || !Array.isArray(parsed.hashtags)) throw new Error('Gemini JSON is missing caption or hashtags.');\nconst tags = [...new Set(parsed.hashtags.map((h) => '#' + String(h).replace(/[^\\p{L}\\p{N}_]/gu, '')).filter((h) => h.length > 1))].slice(0, 15);\nlet caption = `${String(parsed.caption).trim()}\\n\\n${tags.join(' ')}`;\nif (caption.length > 2200) caption = caption.slice(0, 2197) + '...';\nreturn [{ json: { ...base, caption, hashtags: tags } }];\n"
+      },
+      "id": "6bd199ed-b7ac-4b31-8982-08488f7308bf",
+      "name": "Build caption",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://image.pollinations.ai/prompt/\" + encodeURIComponent($json.imagePrompt) + \"?width=1080&height=1080&nologo=true\" }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "b2ffb070-3408-465d-871c-ef1fcbcf2de0",
+      "name": "Generate image (AI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "697a20a8-f12c-49ee-b102-93583905750e",
+              "leftValue": "={{ !!($binary && $binary.data) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a59914ef-b6d5-48bf-a4cf-20def2ff78dc",
+      "name": "Image generated?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://api.cloudinary.com/v1_1/\" + $(\"Config\").first().json.cloudName + \"/image/upload\" }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "upload_preset",
+              "value": "={{ $(\"Config\").first().json.uploadPreset }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "df9cd22d-5284-49eb-907c-ffec2a4fc2e6",
+      "name": "Upload AI image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://api.cloudinary.com/v1_1/\" + $(\"Config\").first().json.cloudName + \"/image/upload\" }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "file",
+              "value": "={{ $(\"Build caption\").first().json.fallbackImageUrl }}"
+            },
+            {
+              "name": "upload_preset",
+              "value": "={{ $(\"Config\").first().json.uploadPreset }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3874c208-93e6-45d5-97d6-7405ed4189f4",
+      "name": "Upload stored illustration",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node. Cloudinary gives a URL; Instagram needs a public JPEG, 1:1, so we ask Cloudinary to convert.\nconst up = $input.first().json;\nconst base = $('Build caption').first().json;\nif (!up.secure_url) throw new Error('Cloudinary did not return secure_url: ' + JSON.stringify(up).slice(0, 150));\nconst imageUrl = up.secure_url.replace('/upload/', '/upload/c_fill,w_1080,h_1080,q_auto,f_jpg/').replace(/\\.(png|webp|jpeg)$/i, '.jpg');\nreturn [{ json: { ...base, imageUrl } }];\n"
+      },
+      "id": "a9249365-9ea2-49ee-bad0-b6c023dc6adf",
+      "name": "Build image URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ca75f8f2-6071-44b9-846d-884baf81a7f6",
+              "leftValue": "={{ $(\"Config\").first().json.igUserId }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "c223e5de-a31d-4d50-8e81-6c9594de7b92",
+              "leftValue": "={{ $(\"Config\").first().json.igToken }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5b909273-456d-4564-a089-dbb73b878f39",
+      "name": "Instagram connected?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://graph.facebook.com/v21.0/\" + $(\"Config\").first().json.igUserId + \"/media\" }}",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "image_url",
+              "value": "={{ $json.imageUrl }}"
+            },
+            {
+              "name": "caption",
+              "value": "={{ $json.caption }}"
+            },
+            {
+              "name": "access_token",
+              "value": "={{ $(\"Config\").first().json.igToken }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7e7201d9-bdbe-48d6-a069-10030446f094",
+      "name": "Create Instagram container",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "amount": 20,
+        "unit": "seconds"
+      },
+      "id": "e18709ab-9287-4182-a906-fa29e23199dc",
+      "name": "Wait 20 seconds",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2860,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://graph.facebook.com/v21.0/\" + $(\"Config\").first().json.igUserId + \"/media_publish\" }}",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "creation_id",
+              "value": "={{ $(\"Create Instagram container\").first().json.id }}"
+            },
+            {
+              "name": "access_token",
+              "value": "={{ $(\"Config\").first().json.igToken }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "34c2f54e-b825-4c23-8947-b5d5cfcc0a5c",
+      "name": "Publish to Instagram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Build image URL').first().json;\nreturn [{ json: { ...base, instagramPostId: $input.first().json.id, __status: 'published' } }];"
+      },
+      "id": "651dff78-dd30-4903-be8e-302d56d1be90",
+      "name": "Mark published",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://firestore.googleapis.com/v1/projects/{{ $(\"Config\").first().json.projectId }}/databases/(default)/documents/products/{{ $json.productId }}?updateMask.fieldPaths=instagramPostedAt",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ fields: { instagramPostedAt: { timestampValue: new Date().toISOString() } } }) }}",
+        "options": {}
+      },
+      "id": "3a74e561-5e92-4845-9748-18aa05328c63",
+      "name": "Save post time",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3520,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $input.first().json;\nreturn [{ json: { ...base, __status: 'skipped_not_configured' } }];"
+      },
+      "id": "ab593640-5539-413f-a796-22fbf36bdf8a",
+      "name": "Mark skipped",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node. Builds the Firestore REST body for an instagramLogs document.\n// status: published | skipped_not_configured | error\nconst d = $input.first().json;\nconst s = (v) => ({ stringValue: String(v ?? '') });\nreturn [{ json: { body: { fields: {\n  productId: s(d.productId), productName: s(d.productName), status: s(d.__status || 'published'),\n  instagramPostId: s(d.instagramPostId), error: s(d.__error), caption: s(d.caption), imageUrl: s(d.imageUrl),\n  timestamp: { timestampValue: new Date().toISOString() },\n} } } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "c71e8357-a58a-4438-82ce-e5ff2e9233f8",
+      "name": "Prepare log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://firestore.googleapis.com/v1/projects/{{ $(\"Config\").first().json.projectId }}/databases/(default)/documents/instagramLogs",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "id": "d32e2021-5ede-4ab1-a499-d6acaac28c59",
+      "name": "Write log",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3740,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Every day at 10:00": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get products": {
+      "main": [
+        [
+          {
+            "node": "Flatten products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flatten products": {
+      "main": [
+        [
+          {
+            "node": "Pick product",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick product": {
+      "main": [
+        [
+          {
+            "node": "Write caption (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write caption (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Build caption",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build caption": {
+      "main": [
+        [
+          {
+            "node": "Generate image (AI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate image (AI)": {
+      "main": [
+        [
+          {
+            "node": "Image generated?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload AI image": {
+      "main": [
+        [
+          {
+            "node": "Build image URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload stored illustration": {
+      "main": [
+        [
+          {
+            "node": "Build image URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build image URL": {
+      "main": [
+        [
+          {
+            "node": "Instagram connected?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Instagram container": {
+      "main": [
+        [
+          {
+            "node": "Wait 20 seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 20 seconds": {
+      "main": [
+        [
+          {
+            "node": "Publish to Instagram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish to Instagram": {
+      "main": [
+        [
+          {
+            "node": "Mark published",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark published": {
+      "main": [
+        [
+          {
+            "node": "Save post time",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark skipped": {
+      "main": [
+        [
+          {
+            "node": "Prepare log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare log": {
+      "main": [
+        [
+          {
+            "node": "Write log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Image generated?": {
+      "main": [
+        [
+          {
+            "node": "Upload AI image",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upload stored illustration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Instagram connected?": {
+      "main": [
+        [
+          {
+            "node": "Create Instagram container",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
